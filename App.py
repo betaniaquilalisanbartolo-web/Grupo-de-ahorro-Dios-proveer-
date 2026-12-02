@@ -1098,182 +1098,6 @@ elif opcion == "🤝 Préstamos":
     if df_socios.empty:
         st.warning("Debe registrar socios activos para otorgar préstamos.")
     else:
-        tab1, tab2, tab3 = st.tabs([
-            "➕ Otorgar Préstamo",
-            "📋 Cartera de Préstamos Activos",
-            "📤 Importar Préstamos (Excel)"
-        ])
-        dict_socios = dict(zip(df_socios["nombre"], df_socios["id"]))
-        
-        with tab1:
-            with st.form("form_prestamo", clear_on_submit=True):
-                soc_nom = st.selectbox("Seleccionar Socio *", list(dict_socios.keys()))
-                m_prestado = st.number_input("Monto Prestado (C$) *", min_value=100.0, step=100.0)
-                t_interes = st.number_input("Tasa de Interés Mensual (%) *", min_value=0.0, value=5.0, step=0.5)
-                p_meses = st.number_input("Plazo en Meses *", min_value=1, value=12, step=1)
-                f_inicio = st.date_input("Fecha de Inicio", datetime.now())
-                btn_p = st.form_submit_button("Aprobar y Registrar Préstamo")
-                
-                if btn_p:
-                    sid = dict_socios[soc_nom]
-                    interes_tot = m_prestado * (t_interes / 100.0) * p_meses
-                    monto_tot = m_prestado + interes_tot
-                    anio_c = f_inicio.year
-                    
-                    with motor.begin() as conn:
-                        conn.execute(text("""
-                            INSERT INTO prestamos (socio_id, monto_prestado, tasa_interes, plazo_meses, interes_total, monto_total, fecha_inicio, anio)
-                            VALUES (:s, :mp, :ti, :pl, :it, :mt, :fi, :a)
-                        """), {"s": sid, "mp": m_prestado, "ti": t_interes, "pl": p_meses, "it": interes_tot, "mt": monto_tot, "fi": str(f_inicio), "a": anio_c})
-                    registrar_bitacora(f"Préstamo de C$ {m_prestado:,.2f} otorgado a {soc_nom}")
-                    st.success("¡Préstamo registrado y aprobado con éxito!")
-                    st.rerun()
-                    
-        with tab2:
-            with motor.connect() as conn:
-                df_p_act = pd.read_sql(text("SELECT p.id, s.nombre as socio, p.monto_prestado, p.tasa_interes, p.plazo_meses, p.monto_total, p.fecha_inicio, p.estado FROM prestamos p JOIN socios s ON p.socio_id = s.id ORDER BY p.id DESC"), conn)
-            if not df_p_act.empty:
-                st.dataframe(df_p_act, use_container_width=True)
-            else:
-                st.info("No hay préstamos registrados.")
-
-        with tab3:
-            st.subheader("📤 Importación Masiva de Préstamos desde Excel")
-            st.info(
-                "El nombre del socio en el Excel debe coincidir con un socio registrado en el sistema "
-                "(puedes importar primero los socios)."
-            )
-
-            df_plantilla_p = pd.DataFrame({
-                "Socio": ["MARIA MARTINEZ", "DANELIA RODRIGUEZ"],
-                "Monto Prestado": [5000.00, 3000.00],
-                "Tasa Mensual (%)": [5.0, 5.0],
-                "Plazo Meses": [6, 4],
-                "Fecha Inicio": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")],
-                "Estado": ["Activo", "Activo"]
-            })
-            st.download_button(
-                label="📥 Descargar Plantilla de Préstamos (.xlsx)",
-                data=to_excel(df_plantilla_p),
-                file_name="plantilla_importar_prestamos.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
-
-            archivo_p = st.file_uploader(
-                "Seleccionar archivo Excel de Préstamos",
-                type=["xlsx", "xls", "xlsb"],
-                key="upload_prestamos"
-            )
-
-            if archivo_p is not None:
-                try:
-                    engine_p = "pyxlsb" if archivo_p.name.lower().endswith(".xlsb") else None
-                    xl_p = pd.ExcelFile(archivo_p, engine=engine_p)
-                    idx_hoja_p = next((i for i, h in enumerate(xl_p.sheet_names) if "prest" in h.lower()), 0)
-                    hoja_p = st.selectbox("Selecciona la hoja de Préstamos:", xl_p.sheet_names, index=idx_hoja_p, key="hoja_p")
-                    fila_enc_p = st.number_input(
-                        "Fila donde están los encabezados:",
-                        min_value=1, max_value=20, value=1, step=1, key="enc_p"
-                    )
-
-                    df_raw_p = leer_hoja_excel(archivo_p, nombre_hoja=hoja_p, fila_encabezado=int(fila_enc_p) - 1)
-                    st.write("**Vista previa de datos detectados:**")
-                    st.dataframe(df_raw_p.head(10), use_container_width=True)
-
-                    cols_p = list(df_raw_p.columns)
-                    idx_psoc = next((i for i, c in enumerate(cols_p) if "socio" in c.lower() or "nombre" in c.lower()), 0)
-                    idx_pmon = next((i for i, c in enumerate(cols_p) if "monto" in c.lower() or "capital" in c.lower() or "prest" in c.lower()), 0)
-                    idx_ptas = next((i for i, c in enumerate(cols_p) if "tasa" in c.lower() or "interes" in c.lower() or "%" in c.lower()), None)
-                    idx_ppla = next((i for i, c in enumerate(cols_p) if "plazo" in c.lower() or "mes" in c.lower()), None)
-                    idx_pfec = next((i for i, c in enumerate(cols_p) if "fecha" in c.lower()), None)
-
-                    cp1, cp2 = st.columns(2)
-                    with cp1:
-                        col_p_socio = st.selectbox("Columna de Socio *", cols_p, index=idx_psoc)
-                        col_p_apellido = st.selectbox("Columna de Apellidos (Opcional)", ["(Ninguna)"] + cols_p)
-                        col_p_monto = st.selectbox("Columna de Monto Prestado *", cols_p, index=idx_pmon)
-                    with cp2:
-                        col_p_tasa = st.selectbox(
-                            "Columna de Tasa Mensual (%)",
-                            ["(Usar tasa fija abajo)"] + cols_p,
-                            index=(idx_ptas + 1) if idx_ptas is not None else 0
-                        )
-                        tasa_default = st.number_input("Tasa fija si no hay columna (%)", min_value=0.0, value=5.0, step=0.5)
-                        col_p_plazo = st.selectbox(
-                            "Columna de Plazo (Meses)",
-                            ["(Usar plazo fijo abajo)"] + cols_p,
-                            index=(idx_ppla + 1) if idx_ppla is not None else 0
-                        )
-                        plazo_default = st.number_input("Plazo fijo si no hay columna (Meses)", min_value=1, value=12, step=1)
-                        col_p_fecha = st.selectbox(
-                            "Columna de Fecha Inicio",
-                            ["(Usar fecha de hoy)"] + cols_p,
-                            index=(idx_pfec + 1) if idx_pfec is not None else 0
-                        )
-
-                    crear_socio_si_no_existe = st.checkbox("Crear automáticamente el socio si no existe en la base de datos", value=False)
-
-                    if st.button("🚀 Importar Préstamos a la Base de Datos"):
-                        mapa_socios_norm = {k.strip().upper(): v for k, v in dict_socios.items()}
-                        importados = 0
-                        no_encontrados = []
-
-                        with motor.begin() as conn:
-                            for _, row in df_raw_p.iterrows():
-                                nom_s = str(row[col_p_socio]).strip() if pd.notna(row[col_p_socio]) else ""
-                                if not nom_s or nom_s.lower() in ("nan", "none", "total"):
-                                    continue
-
-                                if col_p_apellido != "(Ninguna)" and pd.notna(row[col_p_apellido]):
-                                    ape_s = str(row[col_p_apellido]).strip()
-                                    if ape_s.lower() not in ("nan", "none"):
-                                        nom_s = f"{nom_s} {ape_s}".strip()
-
-                                clave_s = nom_s.upper()
-                                sid = mapa_socios_norm.get(clave_s)
-
-                                if sid is None:
-                                    if crear_socio_si_no_existe:
-                                        res_s = conn.execute(
-                                            text("INSERT INTO socios (nombre, fecha_registro) VALUES (:n, :f) RETURNING id"),
-                                            {"n": nom_s, "f": str(datetime.now().date())}
-                                        )
-                                        sid = res_s.fetchone()[0]
-                                        mapa_socios_norm[clave_s] = sid
-                                    else:
-                                        no_encontrados.append(nom_s)
-                                        continue
-
-                                monto_val = limpiar_monto(row[col_p_monto])
-                                if monto_val <= 0:
-                                    continue
-
-                                if col_p_tasa != "(Usar tasa fija abajo)" and pd.notna(row[col_p_tasa]):
-                                    tasa_val = float(str(row[col_p_tasa]).replace("%", "").strip())
-                                    if 0 < tasa_val < 1:
-                                        tasa_val = tasa_val * 100.0
-                                else:
-                                    tasa_val = float(tasa_default)
-
-                                if col_p_plazo != "(Usar plazo fijo abajo)" and pd.notna(row[col_p_plazo]):
-                                    plazo_val = int(float(row[col_p_plazo]))
-                                else:
-                                    plazo_val = int(plazo_default)
-
-                                if col_p_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_p_fecha]):
-                                    try:
-                                        
-# ==========================================
-# SECCIÓN 4: PRÉSTAMOS COMUNITARIOS
-# ==========================================
-elif opcion == "🤝 Préstamos":
-    st.title("🤝 Gestión de Préstamos Comunitarios")
-    with motor.connect() as conn:
-        df_socios = pd.read_sql(text("SELECT id, nombre FROM socios WHERE estado = 'Activo' ORDER BY nombre ASC"), conn)
-    
-    if df_socios.empty:
-        st.warning("Debe registrar socios activos para otorgar préstamos.")
-    else:
         tab1, tab2, tab3, tab4 = st.tabs([
             "➕ Otorgar Préstamo",
             "📋 Cartera de Préstamos Activos",
@@ -1564,6 +1388,25 @@ elif opcion == "🤝 Préstamos":
                 except Exception as e:
                     st.error(f"Error al importar préstamos: {e}")
 
+# ==========================================
+# SECCIÓN 5: SIMULADOR DE PRÉSTAMOS
+# ==========================================
+elif opcion == "🧮 Simulador de Préstamos":
+    st.title("🧮 Simulador Financiero de Préstamos")
+    sim_monto = st.number_input("Monto a solicitar (C$)", min_value=100.0, value=10000.0, step=500.0)
+    sim_tasa = st.number_input("Tasa de interés mensual (%)", min_value=0.0, value=5.0, step=0.5)
+    sim_plazo = st.number_input("Plazo en meses", min_value=1, value=12, step=1)
+    
+    if st.button("Calcular Proyección"):
+        interes_mensual = sim_monto * (sim_tasa / 100.0)
+        capital_mensual = sim_monto / sim_plazo
+        cuota_total = interes_mensual + capital_mensual
+        monto_total_pagar = sim_monto + (interes_mensual * sim_plazo)
+        
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Cuota Mensual Estimada", f"C$ {cuota_total:,.2f}")
+        c2.metric("Interés Total Generado", f"C$ {interes_mensual * sim_plazo:,.2f}")
+        c3.metric("Monto Total a Cancelar", f"C$ {monto_total_pagar:,.2f}")
 
 # ==========================================
 # SECCIÓN 6: PAGOS DE PRÉSTAMOS
@@ -1888,77 +1731,6 @@ elif opcion == "📖 Pagos de Préstamos":
 
             except Exception as e:
                 st.error(f"Error al importar pagos: {e}")
-
-
-# ==========================================
-# SECCIÓN 5: SIMULADOR DE PRÉSTAMOS
-# ==========================================
-elif opcion == "🧮 Simulador de Préstamos":
-    st.title("🧮 Simulador Financiero de Préstamos")
-    sim_monto = st.number_input("Monto a solicitar (C$)", min_value=100.0, value=10000.0, step=500.0)
-    sim_tasa = st.number_input("Tasa de interés mensual (%)", min_value=0.0, value=5.0, step=0.5)
-    sim_plazo = st.number_input("Plazo en meses", min_value=1, value=12, step=1)
-    
-    if st.button("Calcular Proyección"):
-        interes_mensual = sim_monto * (sim_tasa / 100.0)
-        capital_mensual = sim_monto / sim_plazo
-        cuota_total = interes_mensual + capital_mensual
-        monto_total_pagar = sim_monto + (interes_mensual * sim_plazo)
-        
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Cuota Mensual Estimada", f"C$ {cuota_total:,.2f}")
-        c2.metric("Interés Total Generado", f"C$ {interes_mensual * sim_plazo:,.2f}")
-        c3.metric("Monto Total a Cancelar", f"C$ {monto_total_pagar:,.2f}")
-
-# ==========================================
-# SECCIÓN 6: PAGOS DE PRÉSTAMOS
-# ==========================================
-elif opcion == "📖 Pagos de Préstamos":
-    st.title("📖 Registro de Pagos y Abonos")
-    with motor.connect() as conn:
-        df_prest_activos = pd.read_sql(text("SELECT p.id, s.nombre, p.monto_total FROM prestamos p JOIN socios s ON p.socio_id = s.id WHERE p.estado = 'Activo'"), conn)
-        
-    if df_prest_activos.empty:
-        st.info("No hay préstamos activos para recibir pagos.")
-    else:
-        dict_pres = {f"Préstamo #{row['id']} - {row['nombre']} (Total: C$ {row['monto_total']:,.2f})": row['id'] for _, row in df_prest_activos.iterrows()}
-        pres_sel = st.selectbox("Seleccione el Préstamo", list(dict_pres.keys()))
-        pid = dict_pres[pres_sel]
-        
-        with st.form("form_pago_comunitario"):
-            monto_pag = st.number_input("Monto Pagado (C$)", min_value=1.0, step=10.0)
-            m_cap = st.number_input("Aplicado a Capital (C$)", min_value=0.0, step=10.0)
-            m_int = st.number_input("Aplicado a Interés (C$)", min_value=0.0, step=10.0)
-            f_pag = st.date_input("Fecha de Pago", datetime.now())
-            btn_reg_pago = st.form_submit_button("Registrar Pago y Emitir Recibo")
-            
-            if btn_reg_pago:
-                with motor.begin() as conn:
-                    conn.execute(text("""
-                        INSERT INTO pagos (prestamo_id, monto_pagado, monto_capital, monto_interes, fecha, tipo)
-                        VALUES (:pid, :mp, :mc, :mi, :f, 'Abono')
-                    """), {"pid": pid, "mp": monto_pag, "mc": m_cap, "mi": m_int, "f": str(f_pag)})
-                registrar_bitacora(f"Pago de C$ {monto_pag:,.2f} registrado para Préstamo #{pid}")
-                st.success("¡Pago registrado con éxito!")
-                
-                pdf_bytes = generar_comprobante_generico_pdf(
-                    titulo_doc="CAJA DE AHORRO COMUNITARIO",
-                    subtitulo="Comprobante de Pago de Préstamo",
-                    comprobante_id=f"RECIBO-COM-{pid}",
-                    fecha=str(f_pag),
-                    persona=pres_sel.split("-")[1].split("(")[0].strip(),
-                    detalles_dict={
-                        "Abono Capital": f"C$ {m_cap:,.2f}",
-                        "Pago Interés": f"C$ {m_int:,.2f}",
-                        "TOTAL RECIBIDO": f"C$ {monto_pag:,.2f}"
-                    }
-                )
-                st.download_button(
-                    label="📄 Descargar Recibo Oficial en PDF",
-                    data=pdf_bytes,
-                    file_name=f"recibo_pago_{pid}.pdf",
-                    mime="application/pdf"
-                )
 
 # ==========================================
 # SECCIÓN 7: EGRESOS Y GASTOS
