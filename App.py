@@ -935,15 +935,15 @@ elif opcion == "💵 Ahorros y Cuotas":
         with tab4:
             st.subheader("📤 Importación / Sincronización de Ahorros desde Excel")
             st.info(
-                "Sube tu archivo Excel para registrar aportes de ahorro. Puedes usar una tabla con columnas **Socio**, **Monto**, **Fecha** y **Nota**, "
-                "o importar filas nuevas a medida que las agregues en Excel."
+                "Para tu hoja **Ahorros_Socios**, mantén **Fila donde están los encabezados** en **2**. "
+                "Puedes importar todas las columnas de meses (`Mes 1`, `Mes 2`, ...) o seleccionar una columna específica."
             )
 
             df_plantilla_a = pd.DataFrame({
-                "Socio": ["MARIA MARTINEZ", "DANELIA RODRIGUEZ"],
-                "Monto": [500.00, 300.00],
+                "Socio": ["KAYRO LOPEZ", "EUDOSIA LOPEZ"],
+                "Monto": [50000.00, 5000.00],
                 "Fecha": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")],
-                "Nota": ["Aporte mensual", "Aporte mensual"]
+                "Nota": ["Mes 1", "Mes 1"]
             })
             st.download_button(
                 label="📥 Descargar Plantilla de Ahorros (.xlsx)",
@@ -965,8 +965,8 @@ elif opcion == "💵 Ahorros y Cuotas":
                     idx_hoja_a = next((i for i, h in enumerate(xl_a.sheet_names) if "ahorr" in h.lower()), 0)
                     hoja_a = st.selectbox("Selecciona la hoja de Ahorros:", xl_a.sheet_names, index=idx_hoja_a, key="hoja_a")
                     fila_enc_a = st.number_input(
-                        "Fila donde están los encabezados:",
-                        min_value=1, max_value=20, value=1, step=1, key="enc_a"
+                        "Fila donde están los encabezados (usa 2 si la fila 1 es un título):",
+                        min_value=1, max_value=20, value=2, step=1, key="enc_a"
                     )
 
                     df_raw_a = leer_hoja_excel(archivo_a, nombre_hoja=hoja_a, fila_encabezado=int(fila_enc_a) - 1)
@@ -974,35 +974,34 @@ elif opcion == "💵 Ahorros y Cuotas":
                     st.dataframe(df_raw_a.head(10), use_container_width=True)
 
                     cols_a = list(df_raw_a.columns)
-                    idx_asoc = next((i for i, c in enumerate(cols_a) if "socio" in c.lower() or "nombre" in c.lower()), 0)
+                    idx_asoc = next((i for i, c in enumerate(cols_a) if "nombre" in c.lower() or "socio" in c.lower()), 0)
                     idx_aape = next((i for i, c in enumerate(cols_a) if "apellido" in c.lower()), None)
-                    idx_amon = next((i for i, c in enumerate(cols_a) if "monto" in c.lower() or "ahorro" in c.lower() or "aporte" in c.lower() or "cuota" in c.lower()), 0)
-                    idx_afec = next((i for i, c in enumerate(cols_a) if "fecha" in c.lower()), None)
-                    idx_anot = next((i for i, c in enumerate(cols_a) if "nota" in c.lower() or "obs" in c.lower() or "det" in c.lower()), None)
+                    cols_meses = [c for c in cols_a if c.lower().startswith("mes ")]
+                    idx_amon = next((i for i, c in enumerate(cols_a) if "monto" in c.lower() or c.lower().startswith("mes ")), 0)
 
                     ca1, ca2 = st.columns(2)
                     with ca1:
-                        col_a_socio = st.selectbox("Columna de Socio *", cols_a, index=idx_asoc)
+                        col_a_socio = st.selectbox("Columna de Nombre / Socio *", cols_a, index=idx_asoc)
                         col_a_apellido = st.selectbox(
                             "Columna de Apellidos (Opcional)",
                             ["(Ninguna)"] + cols_a,
                             index=(idx_aape + 1) if idx_aape is not None else 0
                         )
-                        col_a_monto = st.selectbox("Columna de Monto Ahorrado *", cols_a, index=idx_amon)
                     with ca2:
-                        col_a_fecha = st.selectbox(
-                            "Columna de Fecha",
-                            ["(Usar fecha de hoy)"] + cols_a,
-                            index=(idx_afec + 1) if idx_afec is not None else 0
+                        modo_meses = st.checkbox(
+                            "Leer todas las columnas de meses (Mes 1, Mes 2, ...)",
+                            value=len(cols_meses) > 0
                         )
-                        col_a_nota = st.selectbox(
-                            "Columna de Nota (Opcional)",
-                            ["(Sin nota)"] + cols_a,
-                            index=(idx_anot + 1) if idx_anot is not None else 0
+                        anio_base_a = st.number_input(
+                            "Año para los aportes por columna de mes:",
+                            min_value=2020, max_value=2100, value=datetime.now().year, step=1
                         )
+                        if not modo_meses:
+                            col_a_monto = st.selectbox("Columna de Monto Ahorrado *", cols_a, index=idx_amon)
+                            fecha_fija_a = st.date_input("Fecha del aporte", datetime.now())
 
                     evitar_dup_a = st.checkbox("Omitir aportes idénticos ya registrados (mismo socio, monto y fecha)", value=True)
-                    crear_soc_a = st.checkbox("Crear socio automáticamente si no existe", value=False)
+                    crear_soc_a = st.checkbox("Crear socio automáticamente si no existe", value=True)
 
                     if st.button("🚀 Sincronizar / Importar Ahorros"):
                         mapa_soc_a = {k.strip().upper(): v for k, v in dict_socios.items()}
@@ -1012,7 +1011,7 @@ elif opcion == "💵 Ahorros y Cuotas":
 
                         with motor.begin() as conn:
                             existentes_a = {
-                                (r[0], float(r[1]), str(r[2]))
+                                (r[0], round(float(r[1]), 2), str(r[2]))
                                 for r in conn.execute(text("SELECT socio_id, monto, fecha FROM ahorros")).fetchall()
                             }
 
@@ -1041,34 +1040,43 @@ elif opcion == "💵 Ahorros y Cuotas":
                                         no_encontrados_a.append(nom_a)
                                         continue
 
-                                monto_a_val = limpiar_monto(row[col_a_monto])
-                                if monto_a_val <= 0:
-                                    continue
+                                if modo_meses:
+                                    for c_mes in cols_meses:
+                                        monto_m = limpiar_monto(row[c_mes])
+                                        if monto_m <= 0:
+                                            continue
+                                        try:
+                                            num_mes = int("".join(filter(str.isdigit, c_mes)))
+                                            mes_val = num_mes if 1 <= num_mes <= 12 else 1
+                                        except Exception:
+                                            mes_val = 1
+                                        fecha_m = datetime(int(anio_base_a), mes_val, 1).date()
 
-                                if col_a_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_a_fecha]):
-                                    try:
-                                        fecha_a_val = pd.to_datetime(row[col_a_fecha], dayfirst=True).date()
-                                    except Exception:
-                                        fecha_a_val = datetime.now().date()
+                                        if evitar_dup_a and (sid_a, round(monto_m, 2), str(fecha_m)) in existentes_a:
+                                            omitidos_a += 1
+                                            continue
+
+                                        conn.execute(
+                                            text("INSERT INTO ahorros (socio_id, monto, fecha, nota, anio) VALUES (:s, :m, :f, :n, :a)"),
+                                            {"s": sid_a, "m": monto_m, "f": str(fecha_m), "n": c_mes, "a": int(anio_base_a)}
+                                        )
+                                        existentes_a.add((sid_a, round(monto_m, 2), str(fecha_m)))
+                                        importados_a += 1
                                 else:
-                                    fecha_a_val = datetime.now().date()
+                                    monto_a_val = limpiar_monto(row[col_a_monto])
+                                    if monto_a_val <= 0:
+                                        continue
 
-                                if evitar_dup_a and (sid_a, round(monto_a_val, 2), str(fecha_a_val)) in existentes_a:
-                                    omitidos_a += 1
-                                    continue
+                                    if evitar_dup_a and (sid_a, round(monto_a_val, 2), str(fecha_fija_a)) in existentes_a:
+                                        omitidos_a += 1
+                                        continue
 
-                                nota_a_val = ""
-                                if col_a_nota != "(Sin nota)" and pd.notna(row[col_a_nota]):
-                                    n_txt = str(row[col_a_nota]).strip()
-                                    if n_txt.lower() not in ("nan", "none"):
-                                        nota_a_val = n_txt
-
-                                conn.execute(
-                                    text("INSERT INTO ahorros (socio_id, monto, fecha, nota, anio) VALUES (:s, :m, :f, :n, :a)"),
-                                    {"s": sid_a, "m": monto_a_val, "f": str(fecha_a_val), "n": nota_a_val, "a": fecha_a_val.year}
-                                )
-                                existentes_a.add((sid_a, round(monto_a_val, 2), str(fecha_a_val)))
-                                importados_a += 1
+                                    conn.execute(
+                                        text("INSERT INTO ahorros (socio_id, monto, fecha, nota, anio) VALUES (:s, :m, :f, :n, :a)"),
+                                        {"s": sid_a, "m": monto_a_val, "f": str(fecha_fija_a), "n": "Importado desde Excel", "a": fecha_fija_a.year}
+                                    )
+                                    existentes_a.add((sid_a, round(monto_a_val, 2), str(fecha_fija_a)))
+                                    importados_a += 1
 
                         registrar_bitacora(f"Sincronización desde Excel: {importados_a} ahorros registrados.")
                         st.success(f"✅ Sincronización completada: **{importados_a} ahorros nuevos** ({omitidos_a} omitidos).")
