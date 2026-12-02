@@ -4,3 +4,4 @@ psycopg[binary]
 pandas
 openpyxl
 reportlab
+pyxlsb
