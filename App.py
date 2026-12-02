@@ -321,6 +321,15 @@ def leer_hoja_excel(archivo_subido, nombre_hoja=0, fila_encabezado=0) -> pd.Data
     return df
 
 
+def limpiar_monto(valor) -> float:
+    if pd.isna(valor):
+        return 0.0
+    txt = str(valor).replace("C$", "").replace("$", "").replace(",", "").strip()
+    if txt == "" or txt.lower() in ("nan", "none", "-"):
+        return 0.0
+    return float(txt)
+
+
 def generar_comprobante_generico_pdf(
     titulo_doc: str,
     subtitulo: str,
@@ -714,10 +723,10 @@ elif opcion == "👥 Socios":
                     st.rerun()
 
     with tab4:
-        st.subheader("📤 Importación Masiva de Socios desde Excel")
+        st.subheader("📤 Importación / Sincronización de Socios desde Excel")
         st.info(
-            "Sube tu archivo Excel (`.xlsx`, `.xls`, `.xlsb`). El sistema detecta columnas como **Nombre** y **Apellidos** "
-            "(o **Nombre Completo**), **Fecha Ingreso** y **Teléfono**."
+            "Sube tu archivo Excel (`.xlsx`, `.xls`, `.xlsb`). Cada vez que agregues nuevas filas en Excel y vuelvas a subirlo, "
+            "el sistema incorporará únicamente los socios nuevos que aún no estén registrados."
         )
 
         df_plantilla_s = pd.DataFrame({
@@ -780,11 +789,19 @@ elif opcion == "👥 Socios":
                     )
 
                 evitar_duplicados = st.checkbox("Omitir socios que ya existan en la base de datos (por nombre)", value=True)
+                reiniciar_seq_s = st.checkbox(
+                    "Si la tabla de socios está vacía, reiniciar correlativo para que inicie en ID #1",
+                    value=True
+                )
 
-                if st.button("🚀 Importar Socios a la Base de Datos"):
+                if st.button("🚀 Sincronizar / Importar Socios"):
                     insertados = 0
                     omitidos = 0
                     with motor.begin() as conn:
+                        cnt_actual = conn.execute(text("SELECT COUNT(*) FROM socios")).scalar()
+                        if cnt_actual == 0 and reiniciar_seq_s:
+                            conn.execute(text("ALTER SEQUENCE socios_id_seq RESTART WITH 1;"))
+
                         existentes = {
                             r[0].strip().upper()
                             for r in conn.execute(text("SELECT nombre FROM socios")).fetchall()
@@ -825,8 +842,8 @@ elif opcion == "👥 Socios":
                             existentes.add(nom.upper())
                             insertados += 1
 
-                    registrar_bitacora(f"Importación masiva desde Excel: {insertados} socios agregados.")
-                    st.success(f"✅ Importación completada: **{insertados} socios registrados** ({omitidos} omitidos).")
+                    registrar_bitacora(f"Sincronización desde Excel: {insertados} socios nuevos agregados.")
+                    st.success(f"✅ Sincronización completada: **{insertados} socios nuevos** ({omitidos} ya existentes omitidos).")
                     st.rerun()
 
             except Exception as e:
@@ -843,7 +860,12 @@ elif opcion == "💵 Ahorros y Cuotas":
     if df_socios.empty:
         st.warning("Primero debes registrar socios en la sección '👥 Socios'.")
     else:
-        tab1, tab2, tab3 = st.tabs(["➕ Depositar Ahorro", "📜 Historial de Ahorros", "✏️ Editar / Corregir Ahorro"])
+        tab1, tab2, tab3, tab4 = st.tabs([
+            "➕ Depositar Ahorro",
+            "📜 Historial de Ahorros",
+            "✏️ Editar / Corregir Ahorro",
+            "📤 Importar Ahorros (Excel)"
+        ])
         dict_socios = dict(zip(df_socios["nombre"], df_socios["id"]))
 
         with tab1:
@@ -909,6 +931,153 @@ elif opcion == "💵 Ahorros y Cuotas":
                         registrar_bitacora(f"Eliminación de ahorro ID {id_ahorro_sel}")
                         st.warning("Registro de ahorro eliminado.")
                         st.rerun()
+
+        with tab4:
+            st.subheader("📤 Importación / Sincronización de Ahorros desde Excel")
+            st.info(
+                "Sube tu archivo Excel para registrar aportes de ahorro. Puedes usar una tabla con columnas **Socio**, **Monto**, **Fecha** y **Nota**, "
+                "o importar filas nuevas a medida que las agregues en Excel."
+            )
+
+            df_plantilla_a = pd.DataFrame({
+                "Socio": ["MARIA MARTINEZ", "DANELIA RODRIGUEZ"],
+                "Monto": [500.00, 300.00],
+                "Fecha": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")],
+                "Nota": ["Aporte mensual", "Aporte mensual"]
+            })
+            st.download_button(
+                label="📥 Descargar Plantilla de Ahorros (.xlsx)",
+                data=to_excel(df_plantilla_a),
+                file_name="plantilla_importar_ahorros.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+            archivo_a = st.file_uploader(
+                "Seleccionar archivo Excel de Ahorros",
+                type=["xlsx", "xls", "xlsb"],
+                key="upload_ahorros"
+            )
+
+            if archivo_a is not None:
+                try:
+                    engine_a = "pyxlsb" if archivo_a.name.lower().endswith(".xlsb") else None
+                    xl_a = pd.ExcelFile(archivo_a, engine=engine_a)
+                    idx_hoja_a = next((i for i, h in enumerate(xl_a.sheet_names) if "ahorr" in h.lower()), 0)
+                    hoja_a = st.selectbox("Selecciona la hoja de Ahorros:", xl_a.sheet_names, index=idx_hoja_a, key="hoja_a")
+                    fila_enc_a = st.number_input(
+                        "Fila donde están los encabezados:",
+                        min_value=1, max_value=20, value=1, step=1, key="enc_a"
+                    )
+
+                    df_raw_a = leer_hoja_excel(archivo_a, nombre_hoja=hoja_a, fila_encabezado=int(fila_enc_a) - 1)
+                    st.write("**Vista previa de datos detectados:**")
+                    st.dataframe(df_raw_a.head(10), use_container_width=True)
+
+                    cols_a = list(df_raw_a.columns)
+                    idx_asoc = next((i for i, c in enumerate(cols_a) if "socio" in c.lower() or "nombre" in c.lower()), 0)
+                    idx_aape = next((i for i, c in enumerate(cols_a) if "apellido" in c.lower()), None)
+                    idx_amon = next((i for i, c in enumerate(cols_a) if "monto" in c.lower() or "ahorro" in c.lower() or "aporte" in c.lower() or "cuota" in c.lower()), 0)
+                    idx_afec = next((i for i, c in enumerate(cols_a) if "fecha" in c.lower()), None)
+                    idx_anot = next((i for i, c in enumerate(cols_a) if "nota" in c.lower() or "obs" in c.lower() or "det" in c.lower()), None)
+
+                    ca1, ca2 = st.columns(2)
+                    with ca1:
+                        col_a_socio = st.selectbox("Columna de Socio *", cols_a, index=idx_asoc)
+                        col_a_apellido = st.selectbox(
+                            "Columna de Apellidos (Opcional)",
+                            ["(Ninguna)"] + cols_a,
+                            index=(idx_aape + 1) if idx_aape is not None else 0
+                        )
+                        col_a_monto = st.selectbox("Columna de Monto Ahorrado *", cols_a, index=idx_amon)
+                    with ca2:
+                        col_a_fecha = st.selectbox(
+                            "Columna de Fecha",
+                            ["(Usar fecha de hoy)"] + cols_a,
+                            index=(idx_afec + 1) if idx_afec is not None else 0
+                        )
+                        col_a_nota = st.selectbox(
+                            "Columna de Nota (Opcional)",
+                            ["(Sin nota)"] + cols_a,
+                            index=(idx_anot + 1) if idx_anot is not None else 0
+                        )
+
+                    evitar_dup_a = st.checkbox("Omitir aportes idénticos ya registrados (mismo socio, monto y fecha)", value=True)
+                    crear_soc_a = st.checkbox("Crear socio automáticamente si no existe", value=False)
+
+                    if st.button("🚀 Sincronizar / Importar Ahorros"):
+                        mapa_soc_a = {k.strip().upper(): v for k, v in dict_socios.items()}
+                        importados_a = 0
+                        omitidos_a = 0
+                        no_encontrados_a = []
+
+                        with motor.begin() as conn:
+                            existentes_a = {
+                                (r[0], float(r[1]), str(r[2]))
+                                for r in conn.execute(text("SELECT socio_id, monto, fecha FROM ahorros")).fetchall()
+                            }
+
+                            for _, row in df_raw_a.iterrows():
+                                nom_a = str(row[col_a_socio]).strip() if pd.notna(row[col_a_socio]) else ""
+                                if not nom_a or nom_a.lower() in ("nan", "none", "total"):
+                                    continue
+
+                                if col_a_apellido != "(Ninguna)" and pd.notna(row[col_a_apellido]):
+                                    ape_a = str(row[col_a_apellido]).strip()
+                                    if ape_a.lower() not in ("nan", "none"):
+                                        nom_a = f"{nom_a} {ape_a}".strip()
+
+                                clave_a = nom_a.upper()
+                                sid_a = mapa_soc_a.get(clave_a)
+
+                                if sid_a is None:
+                                    if crear_soc_a:
+                                        res_s = conn.execute(
+                                            text("INSERT INTO socios (nombre, fecha_registro) VALUES (:n, :f) RETURNING id"),
+                                            {"n": nom_a, "f": str(datetime.now().date())}
+                                        )
+                                        sid_a = res_s.fetchone()[0]
+                                        mapa_soc_a[clave_a] = sid_a
+                                    else:
+                                        no_encontrados_a.append(nom_a)
+                                        continue
+
+                                monto_a_val = limpiar_monto(row[col_a_monto])
+                                if monto_a_val <= 0:
+                                    continue
+
+                                if col_a_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_a_fecha]):
+                                    try:
+                                        fecha_a_val = pd.to_datetime(row[col_a_fecha], dayfirst=True).date()
+                                    except Exception:
+                                        fecha_a_val = datetime.now().date()
+                                else:
+                                    fecha_a_val = datetime.now().date()
+
+                                if evitar_dup_a and (sid_a, round(monto_a_val, 2), str(fecha_a_val)) in existentes_a:
+                                    omitidos_a += 1
+                                    continue
+
+                                nota_a_val = ""
+                                if col_a_nota != "(Sin nota)" and pd.notna(row[col_a_nota]):
+                                    n_txt = str(row[col_a_nota]).strip()
+                                    if n_txt.lower() not in ("nan", "none"):
+                                        nota_a_val = n_txt
+
+                                conn.execute(
+                                    text("INSERT INTO ahorros (socio_id, monto, fecha, nota, anio) VALUES (:s, :m, :f, :n, :a)"),
+                                    {"s": sid_a, "m": monto_a_val, "f": str(fecha_a_val), "n": nota_a_val, "a": fecha_a_val.year}
+                                )
+                                existentes_a.add((sid_a, round(monto_a_val, 2), str(fecha_a_val)))
+                                importados_a += 1
+
+                        registrar_bitacora(f"Sincronización desde Excel: {importados_a} ahorros registrados.")
+                        st.success(f"✅ Sincronización completada: **{importados_a} ahorros nuevos** ({omitidos_a} omitidos).")
+                        if no_encontrados_a:
+                            st.warning(f"⚠️ Socios no encontrados: {', '.join(set(no_encontrados_a))}")
+                        st.rerun()
+
+                except Exception as e:
+                    st.error(f"Error al importar ahorros: {e}")
 
 # ==========================================
 # SECCIÓN 4: PRÉSTAMOS COMUNITARIOS
@@ -1067,11 +1236,7 @@ elif opcion == "🤝 Préstamos":
                                         no_encontrados.append(nom_s)
                                         continue
 
-                                try:
-                                    monto_val = float(str(row[col_p_monto]).replace("C$", "").replace(",", "").strip())
-                                except Exception:
-                                    continue
-
+                                monto_val = limpiar_monto(row[col_p_monto])
                                 if monto_val <= 0:
                                     continue
 
