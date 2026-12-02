@@ -1262,11 +1262,275 @@ elif opcion == "🤝 Préstamos":
 
                                 if col_p_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_p_fecha]):
                                     try:
+# ==========================================
+# SECCIÓN 4: PRÉSTAMOS COMUNITARIOS
+# ==========================================
+elif opcion == "🤝 Préstamos":
+    st.title("🤝 Gestión de Préstamos Comunitarios")
+    with motor.connect() as conn:
+        df_socios = pd.read_sql(text("SELECT id, nombre FROM socios WHERE estado = 'Activo' ORDER BY nombre ASC"), conn)
+    
+    if df_socios.empty:
+        st.warning("Debe registrar socios activos para otorgar préstamos.")
+    else:
+        tab1, tab2, tab3, tab4 = st.tabs([
+            "➕ Otorgar Préstamo",
+            "📋 Cartera de Préstamos Activos",
+            "✏️ Editar / Eliminar Préstamo",
+            "📤 Importar Préstamos (Excel)"
+        ])
+        dict_socios = dict(zip(df_socios["nombre"], df_socios["id"]))
+        
+        with tab1:
+            with st.form("form_prestamo", clear_on_submit=True):
+                soc_nom = st.selectbox("Seleccionar Socio *", list(dict_socios.keys()))
+                m_prestado = st.number_input("Monto Prestado (C$) *", min_value=100.0, step=100.0)
+                t_interes = st.number_input("Tasa de Interés Mensual (%) *", min_value=0.0, value=5.0, step=0.5)
+                p_meses = st.number_input("Plazo en Meses *", min_value=1, value=12, step=1)
+                f_inicio = st.date_input("Fecha de Inicio", datetime.now())
+                btn_p = st.form_submit_button("Aprobar y Registrar Préstamo")
+                
+                if btn_p:
+                    sid = dict_socios[soc_nom]
+                    interes_tot = m_prestado * (t_interes / 100.0) * p_meses
+                    monto_tot = m_prestado + interes_tot
+                    anio_c = f_inicio.year
+                    
+                    with motor.begin() as conn:
+                        conn.execute(text("""
+                            INSERT INTO prestamos (socio_id, monto_prestado, tasa_interes, plazo_meses, interes_total, monto_total, fecha_inicio, anio)
+                            VALUES (:s, :mp, :ti, :pl, :it, :mt, :fi, :a)
+                        """), {"s": sid, "mp": m_prestado, "ti": t_interes, "pl": p_meses, "it": interes_tot, "mt": monto_tot, "fi": str(f_inicio), "a": anio_c})
+                    registrar_bitacora(f"Préstamo de C$ {m_prestado:,.2f} otorgado a {soc_nom}")
+                    st.success("¡Préstamo registrado y aprobado con éxito!")
+                    st.rerun()
+                    
+        with tab2:
+            with motor.connect() as conn:
+                df_p_act = pd.read_sql(text("SELECT p.id, s.nombre as socio, p.monto_prestado, p.tasa_interes, p.plazo_meses, p.monto_total, p.fecha_inicio, p.estado FROM prestamos p JOIN socios s ON p.socio_id = s.id ORDER BY p.id DESC"), conn)
+            if not df_p_act.empty:
+                st.dataframe(df_p_act, use_container_width=True)
+            else:
+                st.info("No hay préstamos registrados.")
+
+        with tab3:
+            st.subheader("Editar o Eliminar Préstamo")
+            with motor.connect() as conn:
+                df_p_edit = pd.read_sql(text("""
+                    SELECT p.id, s.nombre as socio, p.monto_prestado, p.tasa_interes,
+                           p.plazo_meses, p.monto_total, p.fecha_inicio, p.estado
+                    FROM prestamos p
+                    JOIN socios s ON p.socio_id = s.id
+                    ORDER BY p.id DESC
+                """), conn)
+
+            if df_p_edit.empty:
+                st.info("No hay préstamos registrados para editar o eliminar.")
+            else:
+                dict_p_edit = {
+                    f"Préstamo #{row['id']} - {row['socio']} (C$ {float(row['monto_prestado']):,.2f} | {row['fecha_inicio']} | {row['estado']})": row["id"]
+                    for _, row in df_p_edit.iterrows()
+                }
+                pres_edit_sel = st.selectbox("Selecciona el Préstamo:", list(dict_p_edit.keys()))
+                id_pres_edit = dict_p_edit[pres_edit_sel]
+                datos_p = df_p_edit[df_p_edit["id"] == id_pres_edit].iloc[0]
+
+                with st.form("form_edit_prestamo"):
+                    e_mp = st.number_input("Monto Prestado (C$)", value=float(datos_p["monto_prestado"]), min_value=1.0, step=100.0)
+                    e_ti = st.number_input("Tasa de Interés Mensual (%)", value=float(datos_p["tasa_interes"]), min_value=0.0, max_value=999.0, step=0.5)
+                    e_pl = st.number_input("Plazo en Meses", value=int(datos_p["plazo_meses"]), min_value=1, step=1)
+                    e_fi = st.date_input("Fecha de Inicio", value=pd.to_datetime(datos_p["fecha_inicio"]).date())
+                    estados_posibles = ["Activo", "Cancelado", "Inactivo"]
+                    idx_est = estados_posibles.index(datos_p["estado"]) if datos_p["estado"] in estados_posibles else 0
+                    e_est = st.selectbox("Estado", estados_posibles, index=idx_est)
+
+                    col_pe1, col_pe2 = st.columns(2)
+                    with col_pe1:
+                        btn_up_p = st.form_submit_button("💾 Guardar Cambios")
+                    with col_pe2:
+                        btn_del_p = st.form_submit_button("🗑️ Eliminar Préstamo")
+
+                    if btn_up_p:
+                        it_act = e_mp * (e_ti / 100.0) * e_pl
+                        mt_act = e_mp + it_act
+                        with motor.begin() as conn:
+                            conn.execute(text("""
+                                UPDATE prestamos
+                                SET monto_prestado = :mp, tasa_interes = :ti, plazo_meses = :pl,
+                                    interes_total = :it, monto_total = :mt, fecha_inicio = :fi,
+                                    estado = :est, anio = :anio
+                                WHERE id = :id
+                            """), {
+                                "mp": e_mp, "ti": e_ti, "pl": e_pl, "it": it_act,
+                                "mt": mt_act, "fi": str(e_fi), "est": e_est,
+                                "anio": e_fi.year, "id": id_pres_edit
+                            })
+                        registrar_bitacora(f"Actualización de Préstamo #{id_pres_edit} ({datos_p['socio']})")
+                        st.success("¡Préstamo actualizado correctamente!")
+                        st.rerun()
+
+                    if btn_del_p:
+                        with motor.begin() as conn:
+                            conn.execute(text("DELETE FROM pagos WHERE prestamo_id = :id"), {"id": id_pres_edit})
+                            conn.execute(text("DELETE FROM prestamos WHERE id = :id"), {"id": id_pres_edit})
+                        registrar_bitacora(f"Eliminación de Préstamo #{id_pres_edit} ({datos_p['socio']})")
+                        st.warning(f"Préstamo #{id_pres_edit} eliminado.")
+                        st.rerun()
+
+        with tab4:
+            st.subheader("📤 Importación Masiva de Préstamos desde Excel")
+            st.info(
+                "Para hojas con título en fila 1 y subtítulo en fila 2, usa **Fila donde están los encabezados = 3**."
+            )
+
+            df_plantilla_p = pd.DataFrame({
+                "Socio": ["MARIA MARTINEZ", "DANELIA RODRIGUEZ"],
+                "Monto Prestado": [5000.00, 3000.00],
+                "Tasa Mensual (%)": [5.0, 5.0],
+                "Plazo Meses": [6, 4],
+                "Fecha Inicio": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")],
+                "Estado": ["Activo", "Activo"]
+            })
+            st.download_button(
+                label="📥 Descargar Plantilla de Préstamos (.xlsx)",
+                data=to_excel(df_plantilla_p),
+                file_name="plantilla_importar_prestamos.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+            archivo_p = st.file_uploader(
+                "Seleccionar archivo Excel de Préstamos",
+                type=["xlsx", "xls", "xlsb"],
+                key="upload_prestamos"
+            )
+
+            if archivo_p is not None:
+                try:
+                    engine_p = "pyxlsb" if archivo_p.name.lower().endswith(".xlsb") else None
+                    xl_p = pd.ExcelFile(archivo_p, engine=engine_p)
+                    idx_hoja_p = next((i for i, h in enumerate(xl_p.sheet_names) if "prest" in h.lower()), 0)
+                    hoja_p = st.selectbox("Selecciona la hoja de Préstamos:", xl_p.sheet_names, index=idx_hoja_p, key="hoja_p")
+                    fila_enc_p = st.number_input(
+                        "Fila donde están los encabezados:",
+                        min_value=1, max_value=20, value=3, step=1, key="enc_p"
+                    )
+
+                    df_raw_p = leer_hoja_excel(archivo_p, nombre_hoja=hoja_p, fila_encabezado=int(fila_enc_p) - 1)
+                    st.write("**Vista previa de datos detectados:**")
+                    st.dataframe(df_raw_p.head(10), use_container_width=True)
+
+                    cols_p = list(df_raw_p.columns)
+                    idx_psoc = next((i for i, c in enumerate(cols_p) if "nombre" in c.lower() or "socio" in c.lower()), 0)
+                    idx_pape = next((i for i, c in enumerate(cols_p) if "apellido" in c.lower()), None)
+                    idx_pmon = next((i for i, c in enumerate(cols_p) if "monto prestado" in c.lower() or ("monto" in c.lower() and "prest" in c.lower())), 0)
+                    idx_ptas = next((i for i, c in enumerate(cols_p) if "tasa" in c.lower() or "%" in c.lower()), None)
+                    idx_ppla = next((i for i, c in enumerate(cols_p) if "plazo" in c.lower() or "meses" in c.lower()), None)
+                    idx_pfec = next((i for i, c in enumerate(cols_p) if "fecha" in c.lower()), None)
+
+                    cp1, cp2 = st.columns(2)
+                    with cp1:
+                        col_p_socio = st.selectbox("Columna de Socio *", cols_p, index=idx_psoc)
+                        col_p_apellido = st.selectbox(
+                            "Columna de Apellidos (Opcional)",
+                            ["(Ninguna)"] + cols_p,
+                            index=(idx_pape + 1) if idx_pape is not None else 0
+                        )
+                        col_p_monto = st.selectbox("Columna de Monto Prestado *", cols_p, index=idx_pmon)
+                    with cp2:
+                        col_p_tasa = st.selectbox(
+                            "Columna de Tasa Mensual (%)",
+                            ["(Usar tasa fija abajo)"] + cols_p,
+                            index=(idx_ptas + 1) if idx_ptas is not None else 0
+                        )
+                        tasa_default = st.number_input("Tasa fija si no hay columna (%)", min_value=0.0, max_value=999.0, value=5.0, step=0.5)
+                        col_p_plazo = st.selectbox(
+                            "Columna de Plazo (Meses)",
+                            ["(Usar plazo fijo abajo)"] + cols_p,
+                            index=(idx_ppla + 1) if idx_ppla is not None else 0
+                        )
+                        plazo_default = st.number_input("Plazo fijo si no hay columna (Meses)", min_value=1, value=12, step=1)
+                        col_p_fecha = st.selectbox(
+                            "Columna de Fecha Inicio",
+                            ["(Usar fecha de hoy)"] + cols_p,
+                            index=(idx_pfec + 1) if idx_pfec is not None else 0
+                        )
+
+                    evitar_dup_p = st.checkbox("Omitir préstamos duplicados (mismo socio, monto y fecha de inicio)", value=True)
+                    crear_socio_si_no_existe = st.checkbox("Crear automáticamente el socio si no existe en la base de datos", value=True)
+
+                    if st.button("🚀 Importar Préstamos a la Base de Datos"):
+                        mapa_socios_norm = {k.strip().upper(): v for k, v in dict_socios.items()}
+                        importados = 0
+                        omitidos_dup = 0
+                        no_encontrados = []
+
+                        with motor.begin() as conn:
+                            existentes_p = {
+                                (r[0], round(float(r[1]), 2), str(r[2]))
+                                for r in conn.execute(text("SELECT socio_id, monto_prestado, fecha_inicio FROM prestamos")).fetchall()
+                            }
+
+                            for _, row in df_raw_p.iterrows():
+                                nom_s = str(row[col_p_socio]).strip() if pd.notna(row[col_p_socio]) else ""
+                                if not nom_s or nom_s.lower() in ("nan", "none", "total"):
+                                    continue
+
+                                if col_p_apellido != "(Ninguna)" and pd.notna(row[col_p_apellido]):
+                                    ape_s = str(row[col_p_apellido]).strip()
+                                    if ape_s.lower() not in ("nan", "none"):
+                                        nom_s = f"{nom_s} {ape_s}".strip()
+
+                                clave_s = nom_s.upper()
+                                sid = mapa_socios_norm.get(clave_s)
+
+                                if sid is None:
+                                    if crear_socio_si_no_existe:
+                                        res_s = conn.execute(
+                                            text("INSERT INTO socios (nombre, fecha_registro) VALUES (:n, :f) RETURNING id"),
+                                            {"n": nom_s, "f": str(datetime.now().date())}
+                                        )
+                                        sid = res_s.fetchone()[0]
+                                        mapa_socios_norm[clave_s] = sid
+                                    else:
+                                        no_encontrados.append(nom_s)
+                                        continue
+
+                                monto_val = limpiar_monto(row[col_p_monto])
+                                if monto_val <= 0:
+                                    continue
+
+                                if col_p_tasa != "(Usar tasa fija abajo)" and pd.notna(row[col_p_tasa]):
+                                    raw_t = str(row[col_p_tasa]).replace("%", "").strip()
+                                    if raw_t.lower() in ("", "nan", "none"):
+                                        tasa_val = float(tasa_default)
+                                    else:
+                                        tasa_val = float(raw_t)
+                                        if 0 < tasa_val < 1:
+                                            tasa_val = tasa_val * 100.0
+                                else:
+                                    tasa_val = float(tasa_default)
+
+                                if tasa_val < 0 or tasa_val >= 1000:
+                                    st.warning(f"Fila omitida por tasa fuera de rango ({tasa_val}) para '{nom_s}'.")
+                                    continue
+
+                                if col_p_plazo != "(Usar plazo fijo abajo)" and pd.notna(row[col_p_plazo]):
+                                    raw_pl = str(row[col_p_plazo]).strip()
+                                    plazo_val = int(float(raw_pl)) if raw_pl.lower() not in ("", "nan", "none") else int(plazo_default)
+                                else:
+                                    plazo_val = int(plazo_default)
+
+                                if col_p_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_p_fecha]):
+                                    try:
                                         fecha_ini_val = pd.to_datetime(row[col_p_fecha], dayfirst=True).date()
                                     except Exception:
                                         fecha_ini_val = datetime.now().date()
                                 else:
                                     fecha_ini_val = datetime.now().date()
+
+                                if evitar_dup_p and (sid, round(monto_val, 2), str(fecha_ini_val)) in existentes_p:
+                                    omitidos_dup += 1
+                                    continue
 
                                 interes_tot = monto_val * (tasa_val / 100.0) * plazo_val
                                 monto_tot = monto_val + interes_tot
@@ -1287,16 +1551,343 @@ elif opcion == "🤝 Préstamos":
                                     "fi": str(fecha_ini_val),
                                     "a": fecha_ini_val.year
                                 })
+                                existentes_p.add((sid, round(monto_val, 2), str(fecha_ini_val)))
                                 importados += 1
 
                         registrar_bitacora(f"Importación masiva desde Excel: {importados} préstamos registrados.")
-                        st.success(f"✅ Se importaron **{importados} préstamo(s)** correctamente.")
+                        st.success(f"✅ Se importaron **{importados} préstamo(s)** ({omitidos_dup} duplicados omitidos).")
                         if no_encontrados:
-                            st.warning(f"⚠️ Socios no encontrados (no se importaron sus préstamos): {', '.join(set(no_encontrados))}")
+                            st.warning(f"⚠️ Socios no encontrados: {', '.join(set(no_encontrados))}")
                         st.rerun()
 
                 except Exception as e:
                     st.error(f"Error al importar préstamos: {e}")
+
+
+# ==========================================
+# SECCIÓN 6: PAGOS DE PRÉSTAMOS
+# ==========================================
+elif opcion == "📖 Pagos de Préstamos":
+    st.title("📖 Registro de Pagos y Abonos")
+    with motor.connect() as conn:
+        df_prest_activos = pd.read_sql(
+            text("SELECT p.id, s.nombre, p.monto_total FROM prestamos p JOIN socios s ON p.socio_id = s.id ORDER BY p.id DESC"),
+            conn
+        )
+
+    tab_pg1, tab_pg2, tab_pg3, tab_pg4 = st.tabs([
+        "➕ Registrar Pago",
+        "📜 Historial de Pagos",
+        "✏️ Editar / Eliminar Pago",
+        "📤 Importar Pagos (Excel)"
+    ])
+
+    with tab_pg1:
+        if df_prest_activos.empty:
+            st.info("No hay préstamos registrados para recibir pagos.")
+        else:
+            dict_pres = {
+                f"Préstamo #{row['id']} - {row['nombre']} (Total: C$ {float(row['monto_total']):,.2f})": row["id"]
+                for _, row in df_prest_activos.iterrows()
+            }
+            pres_sel = st.selectbox("Seleccione el Préstamo", list(dict_pres.keys()))
+            pid = dict_pres[pres_sel]
+
+            with st.form("form_pago_comunitario"):
+                monto_pag = st.number_input("Monto Pagado (C$)", min_value=1.0, step=10.0)
+                m_cap = st.number_input("Aplicado a Capital (C$)", min_value=0.0, step=10.0)
+                m_int = st.number_input("Aplicado a Interés (C$)", min_value=0.0, step=10.0)
+                f_pag = st.date_input("Fecha de Pago", datetime.now())
+                btn_reg_pago = st.form_submit_button("Registrar Pago y Emitir Recibo")
+
+                if btn_reg_pago:
+                    with motor.begin() as conn:
+                        conn.execute(text("""
+                            INSERT INTO pagos (prestamo_id, monto_pagado, monto_capital, monto_interes, fecha, tipo)
+                            VALUES (:pid, :mp, :mc, :mi, :f, 'Abono')
+                        """), {"pid": pid, "mp": monto_pag, "mc": m_cap, "mi": m_int, "f": str(f_pag)})
+                    registrar_bitacora(f"Pago de C$ {monto_pag:,.2f} registrado para Préstamo #{pid}")
+                    st.success("¡Pago registrado con éxito!")
+
+                    pdf_bytes = generar_comprobante_generico_pdf(
+                        titulo_doc="CAJA DE AHORRO COMUNITARIO",
+                        subtitulo="Comprobante de Pago de Préstamo",
+                        comprobante_id=f"RECIBO-COM-{pid}",
+                        fecha=str(f_pag),
+                        persona=pres_sel.split("-")[1].split("(")[0].strip(),
+                        detalles_dict={
+                            "Abono Capital": f"C$ {m_cap:,.2f}",
+                            "Pago Interés": f"C$ {m_int:,.2f}",
+                            "TOTAL RECIBIDO": f"C$ {monto_pag:,.2f}"
+                        }
+                    )
+                    st.download_button(
+                        label="📄 Descargar Recibo Oficial en PDF",
+                        data=pdf_bytes,
+                        file_name=f"recibo_pago_{pid}.pdf",
+                        mime="application/pdf"
+                    )
+
+    with tab_pg2:
+        st.subheader("Historial de Pagos Registrados")
+        with motor.connect() as conn:
+            df_pag_hist = pd.read_sql(text("""
+                SELECT pg.id as "ID Pago", pg.prestamo_id as "ID Préstamo", s.nombre as "Socio",
+                       pg.monto_pagado as "Monto Pagado (C$)", pg.monto_capital as "Capital (C$)",
+                       pg.monto_interes as "Interés (C$)", pg.fecha as "Fecha", pg.tipo as "Tipo"
+                FROM pagos pg
+                JOIN prestamos p ON pg.prestamo_id = p.id
+                JOIN socios s ON p.socio_id = s.id
+                ORDER BY pg.id DESC
+            """), conn)
+        if not df_pag_hist.empty:
+            st.dataframe(df_pag_hist, use_container_width=True)
+        else:
+            st.info("No hay pagos registrados aún.")
+
+    with tab_pg3:
+        st.subheader("Editar o Eliminar Pago")
+        with motor.connect() as conn:
+            df_pg_edit = pd.read_sql(text("""
+                SELECT pg.id, pg.prestamo_id, s.nombre as socio, pg.monto_pagado,
+                       pg.monto_capital, pg.monto_interes, pg.fecha, pg.tipo
+                FROM pagos pg
+                JOIN prestamos p ON pg.prestamo_id = p.id
+                JOIN socios s ON p.socio_id = s.id
+                ORDER BY pg.id DESC
+            """), conn)
+
+        if df_pg_edit.empty:
+            st.info("No hay pagos registrados para modificar.")
+        else:
+            dict_pg_e = {
+                f"Pago #{row['id']} - Préstamo #{row['prestamo_id']} ({row['socio']}) - C$ {float(row['monto_pagado']):,.2f} [{row['fecha']}]": row["id"]
+                for _, row in df_pg_edit.iterrows()
+            }
+            pg_sel_e = st.selectbox("Selecciona el Pago:", list(dict_pg_e.keys()))
+            id_pg_e = dict_pg_e[pg_sel_e]
+            d_pg = df_pg_edit[df_pg_edit["id"] == id_pg_e].iloc[0]
+
+            with st.form("form_edit_pago_com"):
+                e_mp = st.number_input("Monto Pagado (C$)", value=float(d_pg["monto_pagado"]), min_value=0.0, step=10.0)
+                e_mc = st.number_input("Aplicado a Capital (C$)", value=float(d_pg["monto_capital"]), min_value=0.0, step=10.0)
+                e_mi = st.number_input("Aplicado a Interés (C$)", value=float(d_pg["monto_interes"]), min_value=0.0, step=10.0)
+                e_fp = st.date_input("Fecha de Pago", value=pd.to_datetime(d_pg["fecha"]).date())
+                e_tp = st.text_input("Tipo", value=d_pg["tipo"] or "Abono")
+
+                cpg1, cpg2 = st.columns(2)
+                with cpg1:
+                    btn_up_pg = st.form_submit_button("💾 Guardar Cambios")
+                with cpg2:
+                    btn_del_pg = st.form_submit_button("🗑️ Eliminar Pago")
+
+                if btn_up_pg:
+                    with motor.begin() as conn:
+                        conn.execute(text("""
+                            UPDATE pagos
+                            SET monto_pagado = :mp, monto_capital = :mc, monto_interes = :mi, fecha = :f, tipo = :t
+                            WHERE id = :id
+                        """), {"mp": e_mp, "mc": e_mc, "mi": e_mi, "f": str(e_fp), "t": e_tp, "id": id_pg_e})
+                    registrar_bitacora(f"Actualización de Pago #{id_pg_e}")
+                    st.success("¡Pago actualizado correctamente!")
+                    st.rerun()
+
+                if btn_del_pg:
+                    with motor.begin() as conn:
+                        conn.execute(text("DELETE FROM pagos WHERE id = :id"), {"id": id_pg_e})
+                    registrar_bitacora(f"Eliminación de Pago #{id_pg_e}")
+                    st.warning("Pago eliminado.")
+                    st.rerun()
+
+    with tab_pg4:
+        st.subheader("📤 Importación / Sincronización de Pagos desde Excel")
+        st.info(
+            "Puedes importar pagos desde una tabla con columnas de **Socio/Préstamo**, **Monto Pagado**, **Capital**, **Interés** y **Fecha**, "
+            "o leer automáticamente las columnas **Int. Mes 1..12** y **Abono Mes 1..12** de tu hoja de préstamos."
+        )
+
+        df_plantilla_pg = pd.DataFrame({
+            "Socio": ["GLENDA CABALLERO", "DARLING TALAVERA"],
+            "Monto Pagado": [3620.00, 1500.00],
+            "Capital": [0.00, 0.00],
+            "Interes": [3620.00, 1500.00],
+            "Fecha": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")]
+        })
+        st.download_button(
+            label="📥 Descargar Plantilla de Pagos (.xlsx)",
+            data=to_excel(df_plantilla_pg),
+            file_name="plantilla_importar_pagos.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+        archivo_pg = st.file_uploader(
+            "Seleccionar archivo Excel de Pagos",
+            type=["xlsx", "xls", "xlsb"],
+            key="upload_pagos"
+        )
+
+        if archivo_pg is not None:
+            try:
+                engine_pg = "pyxlsb" if archivo_pg.name.lower().endswith(".xlsb") else None
+                xl_pg = pd.ExcelFile(archivo_pg, engine=engine_pg)
+                idx_hoja_pg = next((i for i, h in enumerate(xl_pg.sheet_names) if "pago" in h.lower() or "prest" in h.lower()), 0)
+                hoja_pg = st.selectbox("Selecciona la hoja:", xl_pg.sheet_names, index=idx_hoja_pg, key="hoja_pg")
+                fila_enc_pg = st.number_input(
+                    "Fila donde están los encabezados (usa 3 si tiene título y subtítulo arriba):",
+                    min_value=1, max_value=20, value=3, step=1, key="enc_pg"
+                )
+
+                df_raw_pg = leer_hoja_excel(archivo_pg, nombre_hoja=hoja_pg, fila_encabezado=int(fila_enc_pg) - 1)
+                st.write("**Vista previa de datos detectados:**")
+                st.dataframe(df_raw_pg.head(10), use_container_width=True)
+
+                cols_pg = list(df_raw_pg.columns)
+                idx_pg_soc = next((i for i, c in enumerate(cols_pg) if "nombre" in c.lower() or "socio" in c.lower()), 0)
+                idx_pg_ape = next((i for i, c in enumerate(cols_pg) if "apellido" in c.lower()), None)
+
+                cols_int_mes = [c for c in cols_pg if c.lower().startswith("int. mes") or c.lower().startswith("int mes")]
+                cols_ab_mes = [c for c in cols_pg if c.lower().startswith("abono mes")]
+
+                cpg_m1, cpg_m2 = st.columns(2)
+                with cpg_m1:
+                    col_pg_soc = st.selectbox("Columna de Nombre / Socio *", cols_pg, index=idx_pg_soc)
+                    col_pg_ape = st.selectbox(
+                        "Columna de Apellidos (Opcional)",
+                        ["(Ninguna)"] + cols_pg,
+                        index=(idx_pg_ape + 1) if idx_pg_ape is not None else 0
+                    )
+                with cpg_m2:
+                    modo_meses_pg = st.checkbox(
+                        "Leer columnas mensuales (Int. Mes / Abono Mes)",
+                        value=(len(cols_int_mes) > 0 or len(cols_ab_mes) > 0)
+                    )
+                    anio_pg = st.number_input(
+                        "Año para los pagos por mes:",
+                        min_value=2020, max_value=2100, value=datetime.now().year, step=1
+                    )
+
+                if not modo_meses_pg:
+                    idx_pg_mon = next((i for i, c in enumerate(cols_pg) if "monto" in c.lower() or "pag" in c.lower() or "abono" in c.lower() or "interes" in c.lower()), 0)
+                    idx_pg_cap = next((i for i, c in enumerate(cols_pg) if "capital" in c.lower()), None)
+                    idx_pg_int = next((i for i, c in enumerate(cols_pg) if "interes" in c.lower() or "interés" in c.lower()), None)
+                    idx_pg_fec = next((i for i, c in enumerate(cols_pg) if "fecha" in c.lower()), None)
+
+                    c1_u, c2_u = st.columns(2)
+                    with c1_u:
+                        col_pg_mon = st.selectbox("Columna de Monto Pagado *", cols_pg, index=idx_pg_mon)
+                        col_pg_cap = st.selectbox("Columna de Capital (Opcional)", ["(Cero)"] + cols_pg, index=(idx_pg_cap + 1) if idx_pg_cap is not None else 0)
+                    with c2_u:
+                        col_pg_int = st.selectbox("Columna de Interés (Opcional)", ["(Cero)"] + cols_pg, index=(idx_pg_int + 1) if idx_pg_int is not None else 0)
+                        col_pg_fec = st.selectbox("Columna de Fecha", ["(Usar fecha de hoy)"] + cols_pg, index=(idx_pg_fec + 1) if idx_pg_fec is not None else 0)
+
+                evitar_dup_pg = st.checkbox("Omitir pagos idénticos ya registrados (mismo préstamo, monto y fecha)", value=True)
+
+                if st.button("🚀 Sincronizar / Importar Pagos"):
+                    with motor.connect() as conn:
+                        df_pr_map = pd.read_sql(
+                            text("SELECT p.id as prestamo_id, UPPER(TRIM(s.nombre)) as socio_nom FROM prestamos p JOIN socios s ON p.socio_id = s.id ORDER BY p.id DESC"),
+                            conn
+                        )
+                        existentes_pg = {
+                            (int(r[0]), round(float(r[1]), 2), str(r[2]))
+                            for r in conn.execute(text("SELECT prestamo_id, monto_pagado, fecha FROM pagos")).fetchall()
+                        }
+
+                    mapa_prest = {}
+                    for _, r in df_pr_map.iterrows():
+                        if r["socio_nom"] not in mapa_prest:
+                            mapa_prest[r["socio_nom"]] = int(r["prestamo_id"])
+
+                    insertados_pg = 0
+                    omitidos_pg = 0
+                    sin_prestamo = []
+
+                    with motor.begin() as conn:
+                        for _, row in df_raw_pg.iterrows():
+                            nom_s = str(row[col_pg_soc]).strip() if pd.notna(row[col_pg_soc]) else ""
+                            if not nom_s or nom_s.lower() in ("nan", "none", "total"):
+                                continue
+                            if col_pg_ape != "(Ninguna)" and pd.notna(row[col_pg_ape]):
+                                ape_s = str(row[col_pg_ape]).strip()
+                                if ape_s.lower() not in ("nan", "none"):
+                                    nom_s = f"{nom_s} {ape_s}".strip()
+
+                            pid_target = mapa_prest.get(nom_s.upper())
+                            if not pid_target:
+                                sin_prestamo.append(nom_s)
+                                continue
+
+                            if modo_meses_pg:
+                                meses_detectados = set()
+                                for c in cols_int_mes + cols_ab_mes:
+                                    digs = "".join(filter(str.isdigit, c))
+                                    if digs:
+                                        m_num = int(digs)
+                                        if 1 <= m_num <= 12:
+                                            meses_detectados.add(m_num)
+
+                                for m_num in sorted(meses_detectados):
+                                    c_int = next((c for c in cols_int_mes if "".join(filter(str.isdigit, c)) == str(m_num)), None)
+                                    c_ab = next((c for c in cols_ab_mes if "".join(filter(str.isdigit, c)) == str(m_num)), None)
+
+                                    val_int = limpiar_monto(row[c_int]) if c_int else 0.0
+                                    val_cap = limpiar_monto(row[c_ab]) if c_ab else 0.0
+                                    val_tot = round(val_int + val_cap, 2)
+                                    if val_tot <= 0:
+                                        continue
+
+                                    fecha_pg_m = datetime(int(anio_pg), m_num, 1).date()
+                                    if evitar_dup_pg and (pid_target, val_tot, str(fecha_pg_m)) in existentes_pg:
+                                        omitidos_pg += 1
+                                        continue
+
+                                    conn.execute(text("""
+                                        INSERT INTO pagos (prestamo_id, monto_pagado, monto_capital, monto_interes, fecha, tipo)
+                                        VALUES (:pid, :mp, :mc, :mi, :f, 'Abono')
+                                    """), {
+                                        "pid": pid_target, "mp": val_tot, "mc": val_cap,
+                                        "mi": val_int, "f": str(fecha_pg_m)
+                                    })
+                                    existentes_pg.add((pid_target, val_tot, str(fecha_pg_m)))
+                                    insertados_pg += 1
+                            else:
+                                val_tot = round(limpiar_monto(row[col_pg_mon]), 2)
+                                if val_tot <= 0:
+                                    continue
+                                val_cap = limpiar_monto(row[col_pg_cap]) if col_pg_cap != "(Cero)" else 0.0
+                                val_int = limpiar_monto(row[col_pg_int]) if col_pg_int != "(Cero)" else 0.0
+
+                                if col_pg_fec != "(Usar fecha de hoy)" and pd.notna(row[col_pg_fec]):
+                                    try:
+                                        fecha_pg_u = pd.to_datetime(row[col_pg_fec], dayfirst=True).date()
+                                    except Exception:
+                                        fecha_pg_u = datetime.now().date()
+                                else:
+                                    fecha_pg_u = datetime.now().date()
+
+                                if evitar_dup_pg and (pid_target, val_tot, str(fecha_pg_u)) in existentes_pg:
+                                    omitidos_pg += 1
+                                    continue
+
+                                conn.execute(text("""
+                                    INSERT INTO pagos (prestamo_id, monto_pagado, monto_capital, monto_interes, fecha, tipo)
+                                    VALUES (:pid, :mp, :mc, :mi, :f, 'Abono')
+                                """), {
+                                    "pid": pid_target, "mp": val_tot, "mc": val_cap,
+                                    "mi": val_int, "f": str(fecha_pg_u)
+                                })
+                                existentes_pg.add((pid_target, val_tot, str(fecha_pg_u)))
+                                insertados_pg += 1
+
+                    registrar_bitacora(f"Sincronización de pagos desde Excel: {insertados_pg} pagos registrados.")
+                    st.success(f"✅ Sincronización completada: **{insertados_pg} pago(s)** ({omitidos_pg} omitidos).")
+                    if sin_prestamo:
+                        st.warning(f"⚠️ Socios sin préstamo registrado: {', '.join(set(sin_prestamo))}")
+                    st.rerun()
+
+            except Exception as e:
+                st.error(f"Error al importar pagos: {e}")
+
 
 # ==========================================
 # SECCIÓN 5: SIMULADOR DE PRÉSTAMOS
