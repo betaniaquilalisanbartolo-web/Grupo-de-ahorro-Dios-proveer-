@@ -1262,6 +1262,7 @@ elif opcion == "🤝 Préstamos":
 
                                 if col_p_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_p_fecha]):
                                     try:
+                                        
 # ==========================================
 # SECCIÓN 4: PRÉSTAMOS COMUNITARIOS
 # ==========================================
