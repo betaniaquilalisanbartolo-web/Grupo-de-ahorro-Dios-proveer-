@@ -246,6 +246,16 @@ def init_db():
                     );
                 """)
                 )
+
+                # Habilitar Row Level Security (RLS) en tablas públicas para proteger vía Data API
+                tablas_rls = [
+                    "configuracion", "socios", "ahorros", "prestamos", "pagos",
+                    "egresos", "cierres_anuales", "bitacora", "personal_socios",
+                    "personal_ahorros", "personal_prestamos", "personal_pagos",
+                    "personal_egresos"
+                ]
+                for tabla in tablas_rls:
+                    conn.execute(text(f"ALTER TABLE IF EXISTS public.{tabla} ENABLE ROW LEVEL SECURITY;"))
             break
         except Exception as e:
             intentos += 1
@@ -293,6 +303,22 @@ def to_excel(df: pd.DataFrame) -> bytes:
         st.error("Error: La librería 'openpyxl' no está instalada.")
         return b""
     return salida.getvalue()
+
+
+def leer_hoja_excel(archivo_subido, nombre_hoja=0, fila_encabezado=0) -> pd.DataFrame:
+    nombre_archivo = archivo_subido.name.lower()
+    engine = "pyxlsb" if nombre_archivo.endswith(".xlsb") else None
+    df = pd.read_excel(
+        archivo_subido,
+        sheet_name=nombre_hoja,
+        header=fila_encabezado,
+        engine=engine
+    )
+    df.columns = [
+        " ".join(str(c).replace("\n", " ").split()).strip()
+        for c in df.columns
+    ]
+    return df
 
 
 def generar_comprobante_generico_pdf(
@@ -595,7 +621,12 @@ if opcion == "📊 Panel General":
 # ==========================================
 elif opcion == "👥 Socios":
     st.title("👥 Control de Socios")
-    tab1, tab2, tab3 = st.tabs(["📋 Listado de Socios", "➕ Registrar Nuevo Socio", "✏️ Editar / Eliminar Socio"])
+    tab1, tab2, tab3, tab4 = st.tabs([
+        "📋 Listado de Socios",
+        "➕ Registrar Nuevo Socio",
+        "✏️ Editar / Eliminar Socio",
+        "📤 Importar desde Excel"
+    ])
 
     with tab1:
         st.subheader("Socios Registrados")
@@ -618,6 +649,8 @@ elif opcion == "👥 Socios":
                 file_name=f"reporte_socios_{datetime.now().strftime('%Y%m%d')}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
+        else:
+            st.info("No hay socios registrados aún.")
 
     with tab2:
         st.subheader("Formulario de Registro")
@@ -679,6 +712,125 @@ elif opcion == "👥 Socios":
                     registrar_bitacora(f"Eliminación de socio ID {id_socio_sel}: {datos_socio['nombre']}")
                     st.warning(f"Socio ID #{id_socio_sel} y sus registros vinculados han sido eliminados.")
                     st.rerun()
+
+    with tab4:
+        st.subheader("📤 Importación Masiva de Socios desde Excel")
+        st.info(
+            "Sube tu archivo Excel (`.xlsx`, `.xls`, `.xlsb`). El sistema detecta columnas como **Nombre** y **Apellidos** "
+            "(o **Nombre Completo**), **Fecha Ingreso** y **Teléfono**."
+        )
+
+        df_plantilla_s = pd.DataFrame({
+            "Nombre": ["MARIA", "DANELIA"],
+            "Apellidos": ["MARTINEZ", "RODRIGUEZ"],
+            "Telefono": ["88880001", "88880002"],
+            "Fecha Ingreso": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")]
+        })
+        st.download_button(
+            label="📥 Descargar Plantilla de Socios (.xlsx)",
+            data=to_excel(df_plantilla_s),
+            file_name="plantilla_importar_socios.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+        archivo_s = st.file_uploader(
+            "Seleccionar archivo Excel de Socios",
+            type=["xlsx", "xls", "xlsb"],
+            key="upload_socios"
+        )
+
+        if archivo_s is not None:
+            try:
+                engine_s = "pyxlsb" if archivo_s.name.lower().endswith(".xlsb") else None
+                xl_s = pd.ExcelFile(archivo_s, engine=engine_s)
+                hoja_s = st.selectbox("Selecciona la hoja del Excel:", xl_s.sheet_names, key="hoja_s")
+                fila_enc_s = st.number_input(
+                    "Fila donde están los encabezados (1 = primera fila, 2 = segunda fila):",
+                    min_value=1, max_value=20, value=2, step=1, key="enc_s"
+                )
+
+                df_raw_s = leer_hoja_excel(archivo_s, nombre_hoja=hoja_s, fila_encabezado=int(fila_enc_s) - 1)
+                st.write("**Vista previa de datos detectados:**")
+                st.dataframe(df_raw_s.head(10), use_container_width=True)
+
+                cols = list(df_raw_s.columns)
+                idx_nom = next((i for i, c in enumerate(cols) if "nombre" in c.lower()), 0)
+                idx_ape = next((i for i, c in enumerate(cols) if "apellido" in c.lower()), None)
+                idx_fec = next((i for i, c in enumerate(cols) if "fecha" in c.lower()), None)
+                idx_tel = next((i for i, c in enumerate(cols) if "tel" in c.lower() or "cel" in c.lower()), None)
+
+                c_map1, c_map2 = st.columns(2)
+                with c_map1:
+                    col_nombre = st.selectbox("Columna de Nombre *", cols, index=idx_nom)
+                    col_apellido = st.selectbox(
+                        "Columna de Apellidos (Opcional)",
+                        ["(Ninguna)"] + cols,
+                        index=(idx_ape + 1) if idx_ape is not None else 0
+                    )
+                with c_map2:
+                    col_fecha = st.selectbox(
+                        "Columna de Fecha de Ingreso",
+                        ["(Usar fecha de hoy)"] + cols,
+                        index=(idx_fec + 1) if idx_fec is not None else 0
+                    )
+                    col_tel = st.selectbox(
+                        "Columna de Teléfono (Opcional)",
+                        ["(Sin teléfono)"] + cols,
+                        index=(idx_tel + 1) if idx_tel is not None else 0
+                    )
+
+                evitar_duplicados = st.checkbox("Omitir socios que ya existan en la base de datos (por nombre)", value=True)
+
+                if st.button("🚀 Importar Socios a la Base de Datos"):
+                    insertados = 0
+                    omitidos = 0
+                    with motor.begin() as conn:
+                        existentes = {
+                            r[0].strip().upper()
+                            for r in conn.execute(text("SELECT nombre FROM socios")).fetchall()
+                        }
+
+                        for _, row in df_raw_s.iterrows():
+                            nom = str(row[col_nombre]).strip() if pd.notna(row[col_nombre]) else ""
+                            if not nom or nom.lower() in ("nan", "none", "total"):
+                                continue
+
+                            if col_apellido != "(Ninguna)" and pd.notna(row[col_apellido]):
+                                ape = str(row[col_apellido]).strip()
+                                if ape.lower() not in ("nan", "none"):
+                                    nom = f"{nom} {ape}".strip()
+
+                            if evitar_duplicados and nom.upper() in existentes:
+                                omitidos += 1
+                                continue
+
+                            if col_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_fecha]):
+                                try:
+                                    fecha_val = pd.to_datetime(row[col_fecha], dayfirst=True).date()
+                                except Exception:
+                                    fecha_val = datetime.now().date()
+                            else:
+                                fecha_val = datetime.now().date()
+
+                            tel_val = ""
+                            if col_tel != "(Sin teléfono)" and pd.notna(row[col_tel]):
+                                tel_val = str(row[col_tel]).strip()
+                                if tel_val.endswith(".0"):
+                                    tel_val = tel_val[:-2]
+
+                            conn.execute(
+                                text("INSERT INTO socios (nombre, telefono, fecha_registro) VALUES (:n, :t, :f)"),
+                                {"n": nom, "t": tel_val, "f": str(fecha_val)}
+                            )
+                            existentes.add(nom.upper())
+                            insertados += 1
+
+                    registrar_bitacora(f"Importación masiva desde Excel: {insertados} socios agregados.")
+                    st.success(f"✅ Importación completada: **{insertados} socios registrados** ({omitidos} omitidos).")
+                    st.rerun()
+
+            except Exception as e:
+                st.error(f"Error al procesar el archivo Excel: {e}")
 
 # ==========================================
 # SECCIÓN 3: AHORROS Y CUOTAS
@@ -769,7 +921,11 @@ elif opcion == "🤝 Préstamos":
     if df_socios.empty:
         st.warning("Debe registrar socios activos para otorgar préstamos.")
     else:
-        tab1, tab2 = st.tabs(["➕ Otorgar Préstamo", "📋 Cartera de Préstamos Activos"])
+        tab1, tab2, tab3 = st.tabs([
+            "➕ Otorgar Préstamo",
+            "📋 Cartera de Préstamos Activos",
+            "📤 Importar Préstamos (Excel)"
+        ])
         dict_socios = dict(zip(df_socios["nombre"], df_socios["id"]))
         
         with tab1:
@@ -803,6 +959,171 @@ elif opcion == "🤝 Préstamos":
                 st.dataframe(df_p_act, use_container_width=True)
             else:
                 st.info("No hay préstamos registrados.")
+
+        with tab3:
+            st.subheader("📤 Importación Masiva de Préstamos desde Excel")
+            st.info(
+                "El nombre del socio en el Excel debe coincidir con un socio registrado en el sistema "
+                "(puedes importar primero los socios)."
+            )
+
+            df_plantilla_p = pd.DataFrame({
+                "Socio": ["MARIA MARTINEZ", "DANELIA RODRIGUEZ"],
+                "Monto Prestado": [5000.00, 3000.00],
+                "Tasa Mensual (%)": [5.0, 5.0],
+                "Plazo Meses": [6, 4],
+                "Fecha Inicio": [datetime.now().strftime("%Y-%m-%d"), datetime.now().strftime("%Y-%m-%d")],
+                "Estado": ["Activo", "Activo"]
+            })
+            st.download_button(
+                label="📥 Descargar Plantilla de Préstamos (.xlsx)",
+                data=to_excel(df_plantilla_p),
+                file_name="plantilla_importar_prestamos.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+            archivo_p = st.file_uploader(
+                "Seleccionar archivo Excel de Préstamos",
+                type=["xlsx", "xls", "xlsb"],
+                key="upload_prestamos"
+            )
+
+            if archivo_p is not None:
+                try:
+                    engine_p = "pyxlsb" if archivo_p.name.lower().endswith(".xlsb") else None
+                    xl_p = pd.ExcelFile(archivo_p, engine=engine_p)
+                    idx_hoja_p = next((i for i, h in enumerate(xl_p.sheet_names) if "prest" in h.lower()), 0)
+                    hoja_p = st.selectbox("Selecciona la hoja de Préstamos:", xl_p.sheet_names, index=idx_hoja_p, key="hoja_p")
+                    fila_enc_p = st.number_input(
+                        "Fila donde están los encabezados:",
+                        min_value=1, max_value=20, value=1, step=1, key="enc_p"
+                    )
+
+                    df_raw_p = leer_hoja_excel(archivo_p, nombre_hoja=hoja_p, fila_encabezado=int(fila_enc_p) - 1)
+                    st.write("**Vista previa de datos detectados:**")
+                    st.dataframe(df_raw_p.head(10), use_container_width=True)
+
+                    cols_p = list(df_raw_p.columns)
+                    idx_psoc = next((i for i, c in enumerate(cols_p) if "socio" in c.lower() or "nombre" in c.lower()), 0)
+                    idx_pmon = next((i for i, c in enumerate(cols_p) if "monto" in c.lower() or "capital" in c.lower() or "prest" in c.lower()), 0)
+                    idx_ptas = next((i for i, c in enumerate(cols_p) if "tasa" in c.lower() or "interes" in c.lower() or "%" in c.lower()), None)
+                    idx_ppla = next((i for i, c in enumerate(cols_p) if "plazo" in c.lower() or "mes" in c.lower()), None)
+                    idx_pfec = next((i for i, c in enumerate(cols_p) if "fecha" in c.lower()), None)
+
+                    cp1, cp2 = st.columns(2)
+                    with cp1:
+                        col_p_socio = st.selectbox("Columna de Socio *", cols_p, index=idx_psoc)
+                        col_p_apellido = st.selectbox("Columna de Apellidos (Opcional)", ["(Ninguna)"] + cols_p)
+                        col_p_monto = st.selectbox("Columna de Monto Prestado *", cols_p, index=idx_pmon)
+                    with cp2:
+                        col_p_tasa = st.selectbox(
+                            "Columna de Tasa Mensual (%)",
+                            ["(Usar tasa fija abajo)"] + cols_p,
+                            index=(idx_ptas + 1) if idx_ptas is not None else 0
+                        )
+                        tasa_default = st.number_input("Tasa fija si no hay columna (%)", min_value=0.0, value=5.0, step=0.5)
+                        col_p_plazo = st.selectbox(
+                            "Columna de Plazo (Meses)",
+                            ["(Usar plazo fijo abajo)"] + cols_p,
+                            index=(idx_ppla + 1) if idx_ppla is not None else 0
+                        )
+                        plazo_default = st.number_input("Plazo fijo si no hay columna (Meses)", min_value=1, value=12, step=1)
+                        col_p_fecha = st.selectbox(
+                            "Columna de Fecha Inicio",
+                            ["(Usar fecha de hoy)"] + cols_p,
+                            index=(idx_pfec + 1) if idx_pfec is not None else 0
+                        )
+
+                    crear_socio_si_no_existe = st.checkbox("Crear automáticamente el socio si no existe en la base de datos", value=False)
+
+                    if st.button("🚀 Importar Préstamos a la Base de Datos"):
+                        mapa_socios_norm = {k.strip().upper(): v for k, v in dict_socios.items()}
+                        importados = 0
+                        no_encontrados = []
+
+                        with motor.begin() as conn:
+                            for _, row in df_raw_p.iterrows():
+                                nom_s = str(row[col_p_socio]).strip() if pd.notna(row[col_p_socio]) else ""
+                                if not nom_s or nom_s.lower() in ("nan", "none", "total"):
+                                    continue
+
+                                if col_p_apellido != "(Ninguna)" and pd.notna(row[col_p_apellido]):
+                                    ape_s = str(row[col_p_apellido]).strip()
+                                    if ape_s.lower() not in ("nan", "none"):
+                                        nom_s = f"{nom_s} {ape_s}".strip()
+
+                                clave_s = nom_s.upper()
+                                sid = mapa_socios_norm.get(clave_s)
+
+                                if sid is None:
+                                    if crear_socio_si_no_existe:
+                                        res_s = conn.execute(
+                                            text("INSERT INTO socios (nombre, fecha_registro) VALUES (:n, :f) RETURNING id"),
+                                            {"n": nom_s, "f": str(datetime.now().date())}
+                                        )
+                                        sid = res_s.fetchone()[0]
+                                        mapa_socios_norm[clave_s] = sid
+                                    else:
+                                        no_encontrados.append(nom_s)
+                                        continue
+
+                                try:
+                                    monto_val = float(str(row[col_p_monto]).replace("C$", "").replace(",", "").strip())
+                                except Exception:
+                                    continue
+
+                                if monto_val <= 0:
+                                    continue
+
+                                if col_p_tasa != "(Usar tasa fija abajo)" and pd.notna(row[col_p_tasa]):
+                                    tasa_val = float(str(row[col_p_tasa]).replace("%", "").strip())
+                                    if 0 < tasa_val < 1:
+                                        tasa_val = tasa_val * 100.0
+                                else:
+                                    tasa_val = float(tasa_default)
+
+                                if col_p_plazo != "(Usar plazo fijo abajo)" and pd.notna(row[col_p_plazo]):
+                                    plazo_val = int(float(row[col_p_plazo]))
+                                else:
+                                    plazo_val = int(plazo_default)
+
+                                if col_p_fecha != "(Usar fecha de hoy)" and pd.notna(row[col_p_fecha]):
+                                    try:
+                                        fecha_ini_val = pd.to_datetime(row[col_p_fecha], dayfirst=True).date()
+                                    except Exception:
+                                        fecha_ini_val = datetime.now().date()
+                                else:
+                                    fecha_ini_val = datetime.now().date()
+
+                                interes_tot = monto_val * (tasa_val / 100.0) * plazo_val
+                                monto_tot = monto_val + interes_tot
+
+                                conn.execute(text("""
+                                    INSERT INTO prestamos (
+                                        socio_id, monto_prestado, tasa_interes, plazo_meses,
+                                        interes_total, monto_total, fecha_inicio, anio
+                                    )
+                                    VALUES (:s, :mp, :ti, :pl, :it, :mt, :fi, :a)
+                                """), {
+                                    "s": sid,
+                                    "mp": monto_val,
+                                    "ti": tasa_val,
+                                    "pl": plazo_val,
+                                    "it": interes_tot,
+                                    "mt": monto_tot,
+                                    "fi": str(fecha_ini_val),
+                                    "a": fecha_ini_val.year
+                                })
+                                importados += 1
+
+                        registrar_bitacora(f"Importación masiva desde Excel: {importados} préstamos registrados.")
+                        st.success(f"✅ Se importaron **{importados} préstamo(s)** correctamente.")
+                        if no_encontrados:
+                            st.warning(f"⚠️ Socios no encontrados (no se importaron sus préstamos): {', '.join(set(no_encontrados))}")
+                        st.rerun()
+
+                except Exception as e:
+                    st.error(f"Error al importar préstamos: {e}")
 
 # ==========================================
 # SECCIÓN 5: SIMULADOR DE PRÉSTAMOS
@@ -1198,8 +1519,7 @@ elif opcion == "📂 Mis Proyectos Personales":
                     if pbtn_ah:
                         sid = dict_ps[psel]
                         with motor.begin() as conn:
-                            res = conn.execute(text("INSERT INTO personal_ahorros (socio_id, monto, fecha, nota) VALUES (:s, :m, :f, :n) RETURNING id"), {"s": sid, "m": pmonto, "f": str(pfech), "n": pnote})
-                            new_id = res.fetchone()[0]
+                            conn.execute(text("INSERT INTO personal_ahorros (socio_id, monto, fecha, nota) VALUES (:s, :m, :f, :n)"), {"s": sid, "m": pmonto, "f": str(pfech), "n": pnote})
                         st.success("¡Ahorro personal registrado correctamente!")
                         st.rerun()
 
@@ -1385,11 +1705,10 @@ elif opcion == "📂 Mis Proyectos Personales":
                     
                     if b_pago:
                         with motor.begin() as conn:
-                            res = conn.execute(text("""
+                            conn.execute(text("""
                                 INSERT INTO personal_pagos (prestamo_id, monto_pagado, monto_capital, monto_interes, fecha, tipo)
-                                VALUES (:pid, :mp, :mc, :mi, :f, 'Abono') RETURNING id
+                                VALUES (:pid, :mp, :mc, :mi, :f, 'Abono')
                             """), {"pid": pid_sel, "mp": m_pagado, "mc": m_cap, "mi": m_int, "f": str(f_pago)})
-                            new_pago_id = res.fetchone()[0]
                         st.success("¡Pago del cliente registrado correctamente!")
                         st.rerun()
 
@@ -1453,8 +1772,7 @@ elif opcion == "📂 Mis Proyectos Personales":
                 if btn_eg:
                     if concepto.strip():
                         with motor.begin() as conn:
-                            res = conn.execute(text("INSERT INTO personal_egresos (concepto, monto, fecha, responsable) VALUES (:c, :m, :f, :r) RETURNING id"), {"c": concepto, "m": monto_eg, "f": str(fecha_eg), "r": resp})
-                            new_eg_id = res.fetchone()[0]
+                            conn.execute(text("INSERT INTO personal_egresos (concepto, monto, fecha, responsable) VALUES (:c, :m, :f, :r)"), {"c": concepto, "m": monto_eg, "f": str(fecha_eg), "r": resp})
                         st.success("¡Gasto registrado correctamente!")
                         st.rerun()
                     else:
